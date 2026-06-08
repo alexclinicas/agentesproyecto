@@ -1511,32 +1511,29 @@ function fbTab(tab, el) {
   }
 }
 
+async function callClaudeProxy(prompt, maxTokens=600) {
+  const res = await api('claude_proxy', {prompt, max_tokens: maxTokens});
+  if (res?.error) throw new Error(res.error);
+  return res?.content?.[0]?.text || '';
+}
+
 async function genPepaAI(q, sel) {
-  const key = localStorage.getItem('mir_apikey');
-  if (!key) { document.getElementById('fb-pepa').innerHTML = `<div style="color:var(--text3);font-size:13px">⚠️ Agrega tu API key en Ajustes para feedback IA. O usa el campo <strong>LARGO</strong> en tu Excel.</div>`; return; }
   const opts = [q.alternativa_a||q.a,q.alternativa_b||q.b,q.alternativa_c||q.c,q.alternativa_d||q.d,q.alternativa_e||q.e].filter(o=>o);
   const alts = opts.map((o,i)=>`${'ABCDE'[i]}. ${o}`).join('\n');
   const prompt = `Eres profesor experto en exámenes MIR/ENARM/Residentado. Genera SOLO la Pepa Diagnóstica (máximo 8 líneas, prosa continua, sin viñetas ni listas). Primera oración OBLIGATORIA: "La respuesta es [respuesta correcta] porque..." Incluye: fisiopatología clave, por qué se descarta ${sel}, trampa frecuente, frase "No confundir con X porque...". PREGUNTA: ${q.pregunta} ALTERNATIVAS:\n${alts} RESPUESTA CORRECTA: ${q.respuesta_correcta||q.correcta} ELEGIDA: ${sel}`;
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {method:'POST',headers:{'Content-Type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:600,messages:[{role:'user',content:prompt}]})});
-    const data = await r.json();
-    const txt = data.content?.[0]?.text||'Error';
+    const txt = await callClaudeProxy(prompt, 600);
     document.getElementById('fb-pepa').innerHTML = `<div class="ai-section"><p>${txt}</p></div>`;
-    // Cache largo
     q.largo = txt;
   } catch(e) { document.getElementById('fb-pepa').innerHTML = `<div style="color:var(--danger);font-size:13px">Error de conexión con la API.</div>`; }
 }
 
 async function genFullAI(q, sel) {
-  const key = localStorage.getItem('mir_apikey');
-  if (!key) { document.getElementById('fb-full-load').innerHTML=`<span style="color:var(--text3);font-size:13px">⚠️ Configura tu API key en Ajustes.</span>`; return; }
   const opts = [q.alternativa_a||q.a,q.alternativa_b||q.b,q.alternativa_c||q.c,q.alternativa_d||q.d,q.alternativa_e||q.e].filter(o=>o);
   const alts = opts.map((o,i)=>`${'ABCDE'[i]}. ${o}`).join('\n');
   const prompt = `Actúa como profesor experto en Residentado Médico MIR/ENARM. PREGUNTA: ${q.pregunta} ALTERNATIVAS:\n${alts} RESPUESTA CORRECTA: ${q.respuesta_correcta||q.correcta} ELEGIDA: ${sel}\n\nResponde con:\n### Dato decisivo\n[una oración]\n### Perlas de Residentado\n• [perla 1]\n• [perla 2]\n• [perla 3]\n### Análisis de alternativas\n[por qué cada alternativa es correcta o incorrecta]\n### Regla de oro\n📌 [frase memorable]`;
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:1000,messages:[{role:'user',content:prompt}]})});
-    const data = await r.json();
-    const txt = data.content?.[0]?.text||'';
+    const txt = await callClaudeProxy(prompt, 1000);
     document.getElementById('fb-full-load').style.display='none';
     document.getElementById('fb-full-txt').innerHTML = parseMD(txt);
   } catch(e) { document.getElementById('fb-full-load').innerHTML=`<span style="color:var(--danger);font-size:13px">Error de conexión.</span>`; }
@@ -1874,8 +1871,6 @@ async function loadFCHistorial() {
 // IA GENERATOR
 // ═══════════════════════════════════════
 async function generateIAQuestions() {
-  const key = localStorage.getItem('mir_apikey');
-  if (!key) { showToast('⚠️ Configura tu API key en Ajustes', true); return; }
   const sp = document.getElementById('ia-sp').value.trim();
   const tema = document.getElementById('ia-tema').value.trim();
   const diff = document.getElementById('ia-diff').value;
@@ -1901,10 +1896,8 @@ Responde SOLO con JSON válido, sin texto adicional, sin markdown, sin comillas 
 [{"especialidad":"${sp}","tema":"${tema}","pregunta":"...","a":"...","b":"...","c":"...","d":"...","e":"...","correcta":"A","explicacion":"Pepa diagnóstica breve: La respuesta es A porque...","dificultad":"MODERADO"},...]`;
 
   try {
-    logEl.innerHTML += '<span class="log-info">📡 Llamando a la API de Claude...</span>\n';
-    const r = await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'},body:JSON.stringify({model:'claude-sonnet-4-20250514',max_tokens:4000,messages:[{role:'user',content:prompt}]})});
-    const data = await r.json();
-    const txt = data.content?.[0]?.text||'';
+    logEl.innerHTML += '<span class="log-info">📡 Llamando a la API de Claude (vía servidor)...</span>\n';
+    const txt = await callClaudeProxy(prompt, 4000);
     logEl.innerHTML += '<span class="log-info">✓ Respuesta recibida. Procesando JSON...</span>\n';
     let pqs;
     try {
@@ -1916,11 +1909,9 @@ Responde SOLO con JSON válido, sin texto adicional, sin markdown, sin comillas 
       return;
     }
     logEl.innerHTML += `<span class="log-ok">✅ ${pqs.length} preguntas generadas</span>\n`;
-    // Save to ia table
     const saved = await api('save_preguntas_ia',{preguntas:pqs, fuente:`${sp} — ${tema}`});
     logEl.innerHTML += `<span class="log-ok">💾 Guardadas en banco IA: ${saved.inserted}</span>\n`;
     logEl.innerHTML += `<span class="log-info">→ Ve a "Revisar preguntas IA" para aprobarlas y agregarlas al banco principal</span>\n`;
-    // Preview
     renderIAPreview(pqs);
   } catch(e) {
     logEl.innerHTML += `<span class="log-err">❌ Error: ${e.message}</span>\n`;
@@ -1955,7 +1946,7 @@ async function loadIAReview() {
       <div style="font-size:13px;margin-bottom:8px;font-weight:300">${q.pregunta}</div>
       <div style="font-size:12px;color:var(--text2)">A. ${q.alternativa_a} · B. ${q.alternativa_b} · C. ${q.alternativa_c}</div>
       <div style="font-size:12px;color:var(--success);margin-top:5px">Correcta: ${q.respuesta_correcta}</div>
-      ${q.explicacion?`<details style="margin-top:8px"><summary style="font-size:12px;cursor:pointer;color:var(--accent)">${a.correct?'Ver explicación':'Ver pepa diagnóstica'}</summary><div style="font-size:12px;color:var(--text2);margin-top:6px;padding:8px;background:var(--bg3);border-radius:6px">${q.explicacion}</div></details>`:''}
+      ${q.explicacion?`<details style="margin-top:8px"><summary style="font-size:12px;cursor:pointer;color:var(--accent)">Ver explicación</summary><div style="font-size:12px;color:var(--text2);margin-top:6px;padding:8px;background:var(--bg3);border-radius:6px">${q.explicacion}</div></details>`:''}
     </div>`).join('')}</div>`;
 }
 
@@ -1972,11 +1963,11 @@ async function approveQ(id, btn) {
 // ═══════════════════════════════════════
 async function loadDashboard() {
   // Load all in parallel
-  const [stats, metaHoy, perfil, pqs] = await Promise.all([
+  const [stats, metaHoy, perfil, countRes] = await Promise.all([
     api('get_stats', {}),
     api('get_meta_hoy', {}),
     api('get_perfil_conocimiento', {}),
-    api('get_preguntas', {limit:9999})
+    api('count_preguntas', {})
   ]);
 
   // Stats totales
@@ -1991,8 +1982,8 @@ async function loadDashboard() {
     renderRecentErrors2(stats);
   }
 
-  // Total preguntas banco
-  document.getElementById('st-total').textContent = (pqs||[]).length;
+  // Total preguntas banco (solo el count, sin cargar todas)
+  document.getElementById('st-total').textContent = countRes?.count ?? '—';
 
   // Meta diaria
   if (metaHoy) renderMetaDiaria(metaHoy);

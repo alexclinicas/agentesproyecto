@@ -1,14 +1,27 @@
 <?php
-define('DB_HOST', 'localhost');
-define('DB_NAME', 'u734214128_banqueoapp');
-define('DB_USER', 'u734214128_banqueoapp');
-define('DB_PASS', 'MHbase11$$123'); // OK - single quotes
+define('DB_HOST',    'localhost');
+define('DB_NAME',    'u734214128_banqueoapp');
+define('DB_USER',    'u734214128_banqueoapp');
+define('DB_PASS',    'MHbase11$$123');
 define('DB_CHARSET', 'utf8mb4');
 
+// API key de Anthropic — configúrala como variable de entorno en el servidor,
+// nunca la pongas en el frontend. Ejemplo: ANTHROPIC_API_KEY=sk-ant-...
+define('ANTHROPIC_API_KEY', getenv('ANTHROPIC_API_KEY') ?: '');
+
+// CORS restringido a tu dominio. En desarrollo local puedes agregar 'http://localhost'
+$allowed_origins = ['https://cuydoctor.com', 'https://www.cuydoctor.com'];
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (in_array($origin, $allowed_origins, true)) {
+    header('Access-Control-Allow-Origin: ' . $origin);
+} elseif (empty($origin)) {
+    header('Access-Control-Allow-Origin: *');
+}
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
 

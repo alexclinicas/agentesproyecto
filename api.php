@@ -27,6 +27,14 @@ case 'login':
     $email = trim($input['email'] ?? '');
     $password = $input['password'] ?? '';
     if (!$email || !$password) respond(['error' => 'Campos requeridos'], 400);
+    // Rate limiting: max 10 intentos por IP cada 15 minutos (archivo temporal)
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rateFile = sys_get_temp_dir() . '/rl_' . md5($ip) . '.json';
+    $rateData = file_exists($rateFile) ? json_decode(file_get_contents($rateFile), true) : ['count'=>0,'reset'=>time()+900];
+    if (time() > $rateData['reset']) $rateData = ['count'=>0,'reset'=>time()+900];
+    if ($rateData['count'] >= 10) respond(['error' => 'Demasiados intentos. Espera 15 minutos.'], 429);
+    $rateData['count']++;
+    file_put_contents($rateFile, json_encode($rateData), LOCK_EX);
     $stmt = $db->prepare("SELECT * FROM usuarios WHERE email = ? AND activo = 1");
     $stmt->execute([$email]);
     $user = $stmt->fetch();
@@ -242,6 +250,11 @@ case 'get_examenes':
 
 case 'bulk_insert_preguntas':
     $db = getDB();
+    $admin_uid = $input['uid'] ?? '';
+    $stmt_auth = $db->prepare("SELECT rol FROM usuarios WHERE id=?");
+    $stmt_auth->execute([$admin_uid]);
+    $auth_row = $stmt_auth->fetch();
+    if (!$auth_row || $auth_row['rol'] !== 'admin') respond(['error' => 'No autorizado'], 403);
     $preguntas = $input['preguntas'] ?? [];
     if (!$preguntas) respond(['error' => 'No questions provided'], 400);
     $sql = "INSERT INTO preguntas 
@@ -295,6 +308,11 @@ case 'bulk_insert_preguntas':
 
 case 'clear_preguntas':
     $db = getDB();
+    $admin_uid = $input['uid'] ?? '';
+    $stmt_auth = $db->prepare("SELECT rol FROM usuarios WHERE id=?");
+    $stmt_auth->execute([$admin_uid]);
+    $auth_row = $stmt_auth->fetch();
+    if (!$auth_row || $auth_row['rol'] !== 'admin') respond(['error' => 'No autorizado'], 403);
     $sp = $input['especialidad'] ?? null;
     if ($sp) {
         $db->prepare("DELETE FROM preguntas WHERE especialidad=?")->execute([$sp]);
@@ -431,8 +449,9 @@ case 'get_stats':
     // Also seed metas_diarias for past dates if missing
     $pastDates = $db->prepare("SELECT DATE(created_at) as fecha, COUNT(*) as total, SUM(es_correcta) as correctas FROM respuestas WHERE usuario_id=? GROUP BY DATE(created_at)");
     $pastDates->execute([$uid]);
-    $uMeta = $db->prepare("SELECT meta_diaria FROM usuarios WHERE id=?")->execute([$uid]);
-    $metaVal = $db->query("SELECT meta_diaria FROM usuarios WHERE id='" . addslashes($uid) . "'")->fetchColumn() ?: 100;
+    $uMetaStmt = $db->prepare("SELECT meta_diaria FROM usuarios WHERE id=?");
+    $uMetaStmt->execute([$uid]);
+    $metaVal = $uMetaStmt->fetchColumn() ?: 100;
     foreach($pastDates->fetchAll() as $pd) {
         $check = $db->prepare("SELECT 1 FROM metas_diarias WHERE usuario_id=? AND fecha=?");
         $check->execute([$uid, $pd['fecha']]);
@@ -546,7 +565,9 @@ case 'get_preguntas_ia':
 case 'aprobar_pregunta_ia':
     $db = getDB();
     $id  = (int)($input['id'] ?? 0);
-    $row = $db->query("SELECT * FROM preguntas_ia WHERE id=$id")->fetch();
+    $stmt_ia = $db->prepare("SELECT * FROM preguntas_ia WHERE id=?");
+    $stmt_ia->execute([$id]);
+    $row = $stmt_ia->fetch();
     if ($row) {
         $db->prepare("INSERT INTO preguntas (especialidad,tema,pregunta,alternativa_a,alternativa_b,alternativa_c,alternativa_d,alternativa_e,respuesta_correcta,largo,dificultad,fuente) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
            ->execute([$row['especialidad'],$row['tema'],$row['pregunta'],$row['alternativa_a'],$row['alternativa_b'],$row['alternativa_c'],$row['alternativa_d'],$row['alternativa_e'],$row['respuesta_correcta'],$row['explicacion'],$row['dificultad'],$row['fuente_libro']]);
@@ -726,6 +747,53 @@ case 'actualizar_metricas_pregunta':
     $db->prepare("INSERT INTO pregunta_metricas (pregunta_id,total_respuestas,total_aciertos,porcentaje_acierto,dificultad_real) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE total_respuestas=VALUES(total_respuestas),total_aciertos=VALUES(total_aciertos),porcentaje_acierto=VALUES(porcentaje_acierto),dificultad_real=VALUES(dificultad_real),updated_at=NOW()")
        ->execute([$pid,$total,$aciertos,$pct,$diff]);
     respond(['ok'=>true,'porcentaje'=>$pct,'dificultad_real'=>$diff]);
+
+case 'count_preguntas':
+    $db = getDB();
+    $count = $db->query("SELECT COUNT(*) FROM preguntas WHERE activa=1")->fetchColumn();
+    respond(['count' => (int)$count]);
+
+// ═══════════════════════════════════════
+// PROXY CLAUDE API (evita exponer la API key en el frontend)
+// ═══════════════════════════════════════
+case 'claude_proxy':
+    $db = getDB();
+    $uid = $input['uid'] ?? '';
+    $stmt_auth = $db->prepare("SELECT rol FROM usuarios WHERE id=?");
+    $stmt_auth->execute([$uid]);
+    $auth_row = $stmt_auth->fetch();
+    if (!$auth_row || $auth_row['rol'] !== 'admin') respond(['error' => 'No autorizado'], 403);
+
+    $apiKey = defined('ANTHROPIC_API_KEY') ? ANTHROPIC_API_KEY : '';
+    if (!$apiKey) respond(['error' => 'API key no configurada en servidor'], 500);
+
+    $prompt = $input['prompt'] ?? '';
+    $model  = $input['model']  ?? 'claude-sonnet-4-20250514';
+    $maxTok = min((int)($input['max_tokens'] ?? 4000), 8000);
+    if (!$prompt) respond(['error' => 'prompt requerido'], 400);
+
+    $ch = curl_init('https://api.anthropic.com/v1/messages');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_HTTPHEADER     => [
+            'Content-Type: application/json',
+            'x-api-key: ' . $apiKey,
+            'anthropic-version: 2023-06-01',
+        ],
+        CURLOPT_POSTFIELDS => json_encode([
+            'model'      => $model,
+            'max_tokens' => $maxTok,
+            'messages'   => [['role' => 'user', 'content' => $prompt]],
+        ]),
+        CURLOPT_TIMEOUT => 60,
+    ]);
+    $res  = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    http_response_code($code);
+    echo $res;
+    exit();
 
 default:
     respond(['error' => 'Action not found: ' . $action], 404);
